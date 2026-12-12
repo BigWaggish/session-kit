@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 type Fork = { isAnswered: true; text: string } | { isAnswered: false; reason: string }
-type World = { tokens: number; fork?: Fork; verdict?: string; agents?: string[]; files?: Record<string, string> }
+type World = { desktop?: boolean; tokens: number; fork?: Fork; verdict?: string; agents?: string[]; files?: Record<string, string> }
 
 const DIR = '/home/u/.claude/projects/p/handoffs'
 
@@ -25,6 +25,8 @@ function world(on: On, w: World) {
   on('command.run', (_$, e) => { did.push(`/${e.command}`); if (e.command === 'clear') sid = 'bbbbbb-new'; return { text: '' } })
   on('prompt.submit', (_$, e) => { did.push(`submit ${e.text}`); return { text: e.text } })
   on('turn.complete', () => ({ text: '' }))
+  on('tool.list', () => ({ value: (w.desktop ? [{ name: 'mcp__ccd_session__start_session' }] : []) as never }))
+  on('mcp.call', (_$, e) => { did.push(`start ${JSON.stringify(e)}`); return { value: { content: [{ type: 'text', text: 'task_1' }], isError: false } as never } })
   on('ui.toast', () => ({ value: undefined }))
   on('ui.status', () => ({ value: undefined }))
   on('ui.log', (_$, e) => { did.push(`log ${(e as { text: string }).text}`); return { value: undefined } })
@@ -105,4 +107,29 @@ test('a later part keeps its chain and lists the earlier handoffs', async ($, on
   expect(chains.chains['build-the-thing-zzzzzz']).toEqual([part1, part2])
   expect(chains.sessions['bbbbbb-new'].part).toBe(3)
   expect(did.find(d => d.startsWith('submit'))).toContain(part1)
+})
+
+test('desktop: offers a new session as a card and leaves this chat as it is', async ($, on) => {
+  const { did, files, clock } = world(on, { desktop: true, tokens: 425_000 })
+  await $.turn.complete(endTurn)
+  await clock.advance(1)
+  expect(handedOff(did)).toBe(false)
+  expect(did.some(d => d.startsWith('submit'))).toBe(false)
+  const start = did.find(d => d.startsWith('start'))!
+  expect(start).toContain('build-the-thing-aaaaaa (part 2)')
+  expect(start).toContain('[session-kit chain=build-the-thing-aaaaaa part=2]')
+  expect(start).toContain('HANDOFF: Build the thing')
+  expect(files[`${DIR}/build-the-thing-aaaaaa-part1.md`]).toBeDefined()
+  // the next turn in the old chat does not offer it again
+  did.length = 0
+  await $.turn.complete(endTurn)
+  await clock.advance(1)
+  expect(did.filter(d => d.startsWith('start') || d.startsWith('write'))).toEqual([])
+})
+
+test('a session started from the card records itself as the next part', async ($, on) => {
+  const { files } = world(on, { tokens: 1_000 })
+  await $.prompt.submit({ text: '[session-kit chain=build-the-thing-aaaaaa part=2]\nhello' } as never)
+  const chains = JSON.parse(files[`${DIR}/chains.json`]!)
+  expect(chains.sessions['aaaaaa-old']).toEqual({ chain: 'build-the-thing-aaaaaa', part: 2 })
 })

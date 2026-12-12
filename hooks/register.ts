@@ -64,9 +64,21 @@ async function readChains($: EngineInterface, file: string): Promise<Chains> {
 
 export const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'session'
 
+async function handedOff($: EngineInterface) {
+  const { dir } = await dirOf($)
+  return (await readChains($, `${dir}/chains.json`)).sessions[await $.session.id()]?.file !== undefined
+}
+
 async function agentsBusy($: EngineInterface) {
   return (await $.agent.list()).some(a => a.status === 'running' || a.status === 'pending')
 }
+
+// The desktop app's own tool for starting a session: a card the person clicks, the old chat left as it is.
+const DESKTOP_START = 'mcp__ccd_session__start_session'
+const PROMPT_MAX = 30_000 // the app's session prompts are capped near 32k characters
+
+export const marker = (chain: string, part: number) => `[session-kit chain=${chain} part=${part}]`
+const MARKER = /\[session-kit chain=([a-z0-9-]+) part=(\d+)\]/
 
 export const intro = (file: string, transcript: string, earlier: string[]) =>
   `[session-kit] The previous session reached its context limit and handed off to this one. The handoff below is saved at ${file}.` +
@@ -99,13 +111,29 @@ async function handoff($: EngineInterface, why: string) {
     chains.chains[me.chain] = [...earlier, file]
     await $.fs.write(index, JSON.stringify(chains, null, 2))
 
+    const part = me.part + 1
+    const head = `${marker(me.chain, part)}\n${intro(file, transcriptPath, earlier)}`
+    const tools = await $.tool.list()
+    if (tools.some(t => t.name === DESKTOP_START)) {
+      // Desktop app: a new session from a card, so the old chat stays where it is. It records itself on its first prompt.
+      const body = text.length > PROMPT_MAX - head.length ? `${text.slice(0, PROMPT_MAX - head.length - 200)}\n\n[cut short: read the rest in ${file}]` : text
+      const r = await $.mcp.call('ccd_session', 'start_session', {
+        title: `${me.chain} (part ${part})`,
+        prompt: head + body,
+        initiation: why.startsWith('manual') ? 'user_asked' : 'own_initiative',
+      })
+      if (r.isError) throw new Error(r.content.map(c => ('text' in c ? c.text : '')).join(' '))
+      $.ui.toast(`Handoff ready: click the card to continue in a new session (part ${part})`, { timeoutMs: 15_000 })
+      $.ui.log(`session-kit: handoff saved to ${file}. Start part ${part} from the new-session card; this chat stays as it is.`)
+      return
+    }
+    // Terminal: no new window to open, so continue here. The old chat stays saved and /resume reopens it.
     await $.command.run({ command: 'clear' })
     nudged = false
-    const next = await $.session.id()
-    chains.sessions[next] = { chain: me.chain, part: me.part + 1 }
+    chains.sessions[await $.session.id()] = { chain: me.chain, part }
     await $.fs.write(index, JSON.stringify(chains, null, 2))
-    await $.prompt.submit({ text: intro(file, transcriptPath, earlier) + text })
-    $.ui.toast(`Handed off: ${me.chain} part ${me.part + 1}`)
+    await $.prompt.submit({ text: head + text })
+    $.ui.toast(`Handed off: ${me.chain} part ${part}`)
   } catch (err) {
     $.ui.log(`session-kit: handoff failed: ${String(err)}. Any saved handoff is in the project's handoffs folder.`)
   } finally {
@@ -135,12 +163,27 @@ export const register: Register = (on, options) => {
     return { text: `${status}\nWriting handoff…` }
   })
 
+  on('prompt.submit', async ($, e, next) => {
+    const m = MARKER.exec(e.text)
+    if (m) {
+      const { dir } = await dirOf($)
+      const index = `${dir}/chains.json`
+      const chains = await readChains($, index)
+      const sid = await $.session.id()
+      if (!chains.sessions[sid]) {
+        chains.sessions[sid] = { chain: m[1]!, part: Number(m[2]) }
+        await $.fs.write(index, JSON.stringify(chains, null, 2))
+      }
+    }
+    return next(e)
+  })
+
   // A long autonomous turn can run past the limit with no turn end in sight: ask it to wrap up.
   on('tool.call', async ($, e, next) => {
     const out = await next(e)
     if (!auto || nudged || busy || e.agentId !== undefined) return out
     const { context } = await $.session.usage()
-    if ((context.tokens ?? 0) >= late) {
+    if ((context.tokens ?? 0) >= late && !(await handedOff($))) {
       nudged = true
       void $.prompt.submit({ text: NUDGE, wait: false })
     }
@@ -153,7 +196,7 @@ export const register: Register = (on, options) => {
     const tokens = (await $.session.usage()).context.tokens ?? 0
     if (tokens < early) return out
     // Wait for every agent to finish: its result arrives as a new turn, which checks again.
-    if (await agentsBusy($)) return out
+    if (await agentsBusy($) || await handedOff($)) return out
     if (tokens < late) {
       const verdict = await $.model.classify(
         `Context: the assistant's final message of a turn. Did the assistant finish a larger piece of work and is now waiting for the user's next task ("finished"), or is it mid-work, e.g. stopped partway to ask a small question or to report progress ("midway")?\n\n${e.answer.slice(-4000)}`,
