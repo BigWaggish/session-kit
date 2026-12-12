@@ -17,7 +17,7 @@ function world(on: On, w: World) {
   on('session.id', () => ({ value: sid }))
   on('session.info', () => ({ value: { transcriptPath: '/home/u/.claude/projects/p/old.jsonl' } as never }))
   on('agent.list', () => ({ value: (w.agents ?? []).map(status => ({ status })) as never }))
-  on('model.fork', () => ({ value: (w.fork ?? { isAnswered: true, text: 'HANDOFF: Build the thing\n## 0. Chain history\nNone' }) as never }))
+  on('model.fork', () => ({ value: (w.fork ?? { isAnswered: true, text: 'HANDOFF: Build the thing\nTITLE: Build the thing\n## 0. Chain history\nNone' }) as never }))
   on('model.classify', () => ({ value: w.verdict as never }))
   on('fs.exists', (_$, e) => ({ value: e.path in files }))
   on('fs.read', (_$, e) => ({ value: files[e.path] as never }))
@@ -40,11 +40,11 @@ test('past 420k: hands off at the turn end, whatever the stopping point', async 
   const { did, files, clock } = world(on, { tokens: 425_000, verdict: 'midway' })
   await $.turn.complete(endTurn)
   await clock.advance(1)
-  const file = `${DIR}/build-the-thing-aaaaaa-part1.md`
+  const file = `${DIR}/1970-01-01-build-the-thing-part1.md`
   expect(files[file]).toContain('HANDOFF: Build the thing')
   const chains = JSON.parse(files[`${DIR}/chains.json`]!)
-  expect(chains.sessions['aaaaaa-old']).toEqual({ chain: 'build-the-thing-aaaaaa', part: 1, file })
-  expect(chains.sessions['bbbbbb-new']).toEqual({ chain: 'build-the-thing-aaaaaa', part: 2 })
+  expect(chains.sessions['aaaaaa-old']).toEqual({ chain: '1970-01-01-build-the-thing', part: 1, file })
+  expect(chains.sessions['bbbbbb-new']).toEqual({ chain: '1970-01-01-build-the-thing', part: 2 })
   const submit = did.findIndex(d => d.startsWith('submit'))
   expect(submit).toBeGreaterThan(did.indexOf('/clear'))
   expect(did[submit]).toContain(file)
@@ -116,14 +116,14 @@ test('desktop: offers a new session as a card and leaves this chat as it is', as
   expect(handedOff(did)).toBe(false)
   expect(did.some(d => d.startsWith('submit'))).toBe(false)
   const start = did.find(d => d.startsWith('start'))!
-  expect(start).toContain('build-the-thing-aaaaaa (part 2)')
-  expect(start).toContain('[session-kit chain=build-the-thing-aaaaaa part=2]')
+  expect(start).toContain('Build the thing (part 2)')
+  expect(start).toContain('[session-kit chain=1970-01-01-build-the-thing part=2]')
   expect(start).toContain('HANDOFF: Build the thing')
   const args = JSON.parse(start.slice('start '.length))
   const sent = args.args ?? args
   expect(sent.context).toBe('fresh')
   expect(sent.background.length).toBeGreaterThanOrEqual(80)
-  expect(files[`${DIR}/build-the-thing-aaaaaa-part1.md`]).toBeDefined()
+  expect(files[`${DIR}/1970-01-01-build-the-thing-part1.md`]).toBeDefined()
   // the next turn in the old chat does not offer it again
   did.length = 0
   await $.turn.complete(endTurn)
@@ -133,7 +133,15 @@ test('desktop: offers a new session as a card and leaves this chat as it is', as
 
 test('a session started from the card records itself as the next part', async ($, on) => {
   const { files } = world(on, { tokens: 1_000 })
-  await $.prompt.submit({ text: '[session-kit chain=build-the-thing-aaaaaa part=2]\nhello' } as never)
+  await $.prompt.submit({ text: '[session-kit chain=1970-01-01-build-the-thing part=2]\nhello' } as never)
   const chains = JSON.parse(files[`${DIR}/chains.json`]!)
-  expect(chains.sessions['aaaaaa-old']).toEqual({ chain: 'build-the-thing-aaaaaa', part: 2 })
+  expect(chains.sessions['aaaaaa-old']).toEqual({ chain: '1970-01-01-build-the-thing', part: 2 })
+})
+
+test('a title already used that day gets a number', async ($, on) => {
+  const index = { sessions: { other: { chain: '1970-01-01-build-the-thing', part: 1 } }, chains: { '1970-01-01-build-the-thing': ['x'] } }
+  const { files, clock } = world(on, { tokens: 450_000, files: { [`${DIR}/chains.json`]: JSON.stringify(index) } })
+  await $.turn.complete(endTurn)
+  await clock.advance(1)
+  expect(files[`${DIR}/1970-01-01-build-the-thing-2-part1.md`]).toBeDefined()
 })

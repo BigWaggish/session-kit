@@ -1,6 +1,6 @@
 {
   "name": "session-kit",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Personal session toolkit. Hands long chats off to a fresh session with a detailed handoff.md.",
   "userConfig": {
     "handoff_threshold": {

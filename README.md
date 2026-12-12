@@ -8,7 +8,7 @@ Long sessions lose quality as context fills. When a session nears 400k tokens, s
 
 1. Waits for a natural stopping point between 380k and 420k (a finished piece of work, not a pause to ask a small question), and for any running agents to finish. Past 420k it asks Claude to finish its current step and hands off at the end of that turn.
 2. Has the session write a detailed handoff (goal, the user's instructions quoted verbatim, verified vs unverified work, failed approaches, exact commands, next step, and the history of the whole chain).
-3. Saves it to `~/.claude/projects/<project>/handoffs/<chain>-part<N>.md` and records the chain in `chains.json` there.
+3. Saves it to `~/.claude/projects/<project>/handoffs/<date>-<title>-part<N>.md` (e.g. `2026-12-13-fix-login-redirect-bug-part1.md`) and records the chain in `chains.json` there.
 4. Continues in a fresh session:
    - **Desktop app:** a new-session card appears; one click starts the next part as its own session, which continues the work immediately. The old chat stays untouched in the sidebar.
    - **Terminal:** the conversation is cleared and continues in place immediately. The old chat stays saved; `/resume` reopens it.

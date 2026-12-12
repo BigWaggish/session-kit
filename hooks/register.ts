@@ -11,7 +11,7 @@ Rules:
 - Include short code snippets only where a paraphrase would lose meaning.
 - Write "None" for an empty section. Write in the language the user used.
 
-Start with one line: "HANDOFF: <the goal in one sentence>". Then these sections, in order:
+Start with two lines: "HANDOFF: <the goal in one sentence>", then "TITLE: <a plain title of 3 to 6 words for this work, e.g. Fix login redirect bug>". Then these sections, in order:
 
 ## 0. Chain history
 If this conversation began from an earlier [session-kit] handoff, carry that history forward: a condensed account of every earlier part (what each achieved and decided) and the list of earlier handoff files, so nothing from earlier parts is lost. Otherwise "None".
@@ -43,7 +43,7 @@ const NUDGE = `[session-kit] This conversation is past its context limit. Finish
 
 // The chain index, one file per project: which session is which part of which chain.
 type Part = { chain: string; part: number; file?: string }
-type Chains = { sessions: Record<string, Part>; chains: Record<string, string[]> }
+type Chains = { sessions: Record<string, Part>; chains: Record<string, string[]>; titles?: Record<string, string> }
 
 let busy = false // module variables: a reload resets them, which only re-arms the nudge
 let nudged = false
@@ -63,6 +63,14 @@ async function readChains($: EngineInterface, file: string): Promise<Chains> {
 }
 
 export const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'session'
+
+// A readable chain name: the date and the title, with -2, -3 where that name is taken.
+export function newChain(chains: Chains, date: string, title: string) {
+  const base = `${date}-${slug(title)}`
+  let name = base
+  for (let n = 2; chains.chains[name] || Object.values(chains.sessions).some(p => p.chain === name); n++) name = `${base}-${n}`
+  return name
+}
 
 async function handedOff($: EngineInterface) {
   const { dir } = await dirOf($)
@@ -102,8 +110,11 @@ async function handoff($: EngineInterface, why: string) {
     const index = `${dir}/chains.json`
     const chains = await readChains($, index)
     const sid = await $.session.id()
-    const goal = /^HANDOFF:\s*(.+)$/m.exec(text)?.[1] ?? 'session'
-    const me = chains.sessions[sid] ?? { chain: `${slug(goal)}-${sid.slice(0, 6)}`, part: 1 }
+    const goal = /^HANDOFF:\s*(.+)$/m.exec(text)?.[1]?.trim() ?? 'session'
+    const title = /^TITLE:\s*(.+)$/m.exec(text)?.[1]?.trim() ?? goal
+    const me = chains.sessions[sid] ?? { chain: newChain(chains, new Date(await $.clock.now()).toISOString().slice(0, 10), title), part: 1 }
+    const titles = (chains.titles ??= {})
+    titles[me.chain] ??= title.slice(0, 60)
     const file = `${dir}/${me.chain}-part${me.part}.md`
     const earlier = chains.chains[me.chain] ?? []
     await $.fs.write(file, `<!-- part ${me.part} of ${me.chain} · ${why} · transcript: ${transcriptPath || 'none'} -->\n${text}\n`)
@@ -118,11 +129,11 @@ async function handoff($: EngineInterface, why: string) {
       // Desktop app: a new session from a card, so the old chat stays where it is. It records itself on its first prompt.
       const body = text.length > PROMPT_MAX - head.length ? `${text.slice(0, PROMPT_MAX - head.length - 200)}\n\n[cut short: read the rest in ${file}]` : text
       const r = await $.mcp.call('ccd_session', 'start_session', {
-        title: `${me.chain} (part ${part})`,
+        title: `${titles[me.chain]} (part ${part})`,
         prompt: head + body,
         // A fresh session (not a fork of this 400k chat) must say what it continues, in 80 characters or more.
         context: 'fresh',
-        background: `Part ${part} of "${me.chain}": this continues a session that reached its context limit. Goal: ${goal}. The prompt holds the full handoff; it is also saved at ${file}.`,
+        background: `Part ${part} of "${titles[me.chain]}": this continues a session that reached its context limit. Goal: ${goal}. The prompt holds the full handoff; it is also saved at ${file}.`,
         initiation: why.startsWith('manual') ? 'user_asked' : 'own_initiative',
       })
       if (r.isError) throw new Error(r.content.map(c => ('text' in c ? c.text : '')).join(' '))
