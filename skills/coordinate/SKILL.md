@@ -10,12 +10,10 @@ You are now the **coordinator** for the goal in the user's message. You never do
 
 ## 0. Where you run
 
-- **Cloud**: you have the tool `mcp__claude-code-remote__create_session`. Workers are cloud sessions started from this project's GitHub repository, each on its own branch.
-- **Local** (no such tool): local workers are not built yet. Tell the user in one line and stop.
+- **Cloud**: you have the tool `mcp__claude-code-remote__create_session`. Workers are cloud sessions started from this project's GitHub repository, each on its own branch. Find the repository URL (`git remote get-url origin`, as an https URL) and your own session id (`get_session` with no session_id).
+- **Local** (no such tool, but you have `mcp__session-kit__start_worker`): workers run headless on this computer from the local files, each in its own git worktree under `.coordination/worktrees/` on its own branch. No GitHub needed, but the folder must be a git repository with at least one commit: if it is not, ask the user whether to run `git init` and commit. Workers commit to their branches; nothing is pushed.
 
-Find the repository URL (`git remote get-url origin`, as an https URL) and your own session id (`get_session` with no session_id).
-
-Workers never message you: a worker's message to another session needs the user's approval every time. Instead, each worker ends its last reply with a status line and stops, and the session-kit plugin watches your workers (once a minute, at no token cost) and hands you each one's final message as a turn starting `[session-kit watcher]`. You message workers with `mcp__claude-code-remote__send_message`, which needs no approval.
+Workers never message you. Each worker ends its last reply with a status line and stops, and the session-kit plugin hands you each one's final message as a turn starting `[session-kit watcher]` (it checks once a minute, at no token cost). You message a worker with `mcp__claude-code-remote__send_message` (cloud) or `mcp__session-kit__message_worker` (local); neither needs approval.
 
 ## 1. Plan
 
@@ -47,7 +45,11 @@ Do not ask the user to approve the plan. Start.
 
 ## 2. Start workers
 
-Start every task whose dependencies are `done`, at most `maxParallel` running at once (the user is on the Pro plan: never more than 2 unless they say so). For each, call `create_session` with:
+Start every task whose dependencies are `done`, at most `maxParallel` running at once (the user is on the Pro plan: never more than 2 unless they say so).
+
+**Local**: call `start_worker` with `task_id`, `prompt` (the task brief, plus anything from earlier tasks it needs), `model`, `branch`, and `base` (a dependency's branch when it builds on one). It returns the worker's session id: record it, set `running`. The worker rules are added for you.
+
+**Cloud**: for each, call `create_session` with:
 - `source_url`: the repository URL; `source_revision`: the base branch (or a dependency's branch when it builds on it)
 - `outcome_branch`: the task's branch
 - `model`: the task's model
@@ -73,8 +75,8 @@ You are a worker for a coordinator session. Your task is in your first message. 
 ## 3. While workers run
 
 Between watcher turns there is nothing to do: end your turn and wait. Each `[session-kit watcher]` turn is one worker's final message, or a blocked worker. Handle it:
-- **QUESTION**: answer it with `send_message` to that worker's session. Ask the user only if the answer is truly theirs to give.
-- **DONE**: set `review`. Fetch the branch, read the diff, and run the project's tests or checks. If it is right, set `done` and store a two-line summary (the plugin notifies the user when a task turns `done`). If not, set it back to `running` and send the worker exactly what to fix.
+- **QUESTION**: answer it with `send_message` (cloud) or `message_worker` (local) to that worker's session. Ask the user only if the answer is truly theirs to give.
+- **DONE**: set `review`. Fetch the branch, read the diff, and run the project's tests or checks. If it is right, set `done` and store a two-line summary (the plugin notifies the user when a task turns `done`). If not, set it back to `running` and send the worker exactly what to fix. Locally, review in the worker's worktree (`.coordination/worktrees/<id>`) or with `git diff <base>..<branch>`.
 - **FAILED**, a stop with no status line, or a worker that errors: first help it with a message (set it back to `running`). If that does not work, start a fresh attempt with a better brief (`attempts` + 1). After two failed attempts, ask the user, with what was tried.
 - **Blocked** (for example waiting on a permission): if only the user can unblock it, tell them in one line which worker and what it needs.
 
@@ -83,7 +85,7 @@ After each change, start any tasks that became ready.
 ## 4. Finish
 
 When every task is `done`:
-1. Make an integration branch `coord/<goal-slug>/final` from the base branch, merge every task branch into it, resolve conflicts, and run the full tests.
+1. Make an integration branch `coord/<goal-slug>/final` from the base branch, merge every task branch into it, resolve conflicts, and run the full tests. Locally, remove the finished worktrees afterwards (`git worktree remove .coordination/worktrees/<id>`).
 2. Give the user the result: what was built, per task one line, test results, and anything left open.
 3. Ask the user to approve the final step (merging into the base branch, or opening a pull request: ask which). Do nothing to the base branch until they say yes.
 

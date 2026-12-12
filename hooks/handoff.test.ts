@@ -12,6 +12,8 @@ function world(on: On, w: World) {
   const files: Record<string, string> = { ...w.files }
   let sid = 'aaaaaa-old'
   const clock = mock.clock(on)
+  mock.store(on)
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'not a git repository' } as never }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: w.tokens, window: 1_000_000 } } as never }))
   on('session.root', () => ({ value: '/proj' }))
   on('session.id', () => ({ value: sid }))
@@ -117,7 +119,7 @@ test('desktop: offers a new session as a card and leaves this chat as it is', as
   expect(did.some(d => d.startsWith('submit'))).toBe(false)
   const start = did.find(d => d.startsWith('start'))!
   expect(start).toContain('Build the thing (part 2)')
-  expect(start).toContain('[session-kit chain=1970-01-01-build-the-thing part=2]')
+  expect(start).toContain('[session-kit chain=1970-01-01-build-the-thing part=2 from=aaaaaa-old]')
   expect(start).toContain('HANDOFF: Build the thing')
   const args = JSON.parse(start.slice('start '.length))
   const sent = args.args ?? args

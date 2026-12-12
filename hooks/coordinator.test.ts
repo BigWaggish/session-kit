@@ -10,6 +10,8 @@ function world(on: On, tasks: object[], sessions: Record<string, Sess>) {
   const files: Record<string, string> = { [STATE]: JSON.stringify({ goal: 'Ship the thing', tasks }) }
   const clock = mock.clock(on)
   mock.store(on)
+  on('tool.list', () => ({ value: [{ name: 'mcp__claude-code-remote__create_session' }] as never }))
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: '' } as never }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: 1_000, window: 1_000_000 } } as never }))
   on('session.root', () => ({ value: '/proj' }))
   on('fs.exists', (_$, e) => ({ value: e.path in files }))

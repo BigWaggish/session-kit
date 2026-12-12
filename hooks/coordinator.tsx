@@ -1,6 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, McpToolResult, On } from 'claude-code'
 import type { CoordView } from '../types'
+import { coordKey, isLocal, newResults, repoRoot } from './local'
 
 // The coordinator's watcher: workers can't message the coordinator without a person's approval,
 // so this polls their status and hands the coordinator each worker's final message. Polling is
@@ -17,7 +18,7 @@ let stopTimer: { cancel: () => void } | undefined // module variables: a reload 
 const lastStatus: Record<string, string> = {}
 
 async function readState($: EngineInterface): Promise<State | undefined> {
-  const file = `${await $.session.root()}/.coordination/state.json`
+  const file = `${await repoRoot($)}/.coordination/state.json`
   try {
     if (await $.fs.exists(file)) return JSON.parse(await $.fs.read(file)) as State
   } catch { /* half-written by the coordinator: try again next tick */ }
@@ -53,6 +54,17 @@ async function tick($: EngineInterface) {
     if (prev !== undefined && prev !== t.status && (t.status === 'done' || t.status === 'failed')) {
       void $.ui.notify(`${t.title}: ${t.status}`, { title: st.goal.slice(0, 60), key: `task-${t.id}` })
     }
+  }
+
+  if (await isLocal($)) {
+    // Local workers leave result files; only the coordinator of this project hands them on.
+    const root = await repoRoot($)
+    if ((await $.store.get(coordKey(root))) !== (await $.session.id())) return
+    for (const r of await newResults($, root)) {
+      await $.store.set(r.key, true)
+      await $.prompt.submit({ text: `[session-kit watcher] Worker ${r.task} (session ${r.sessionId ?? 'unknown'}) stopped. Its final message:\n\n${r.result.slice(-6000)}` })
+    }
+    return
   }
 
   for (const t of st.tasks) {

@@ -1,5 +1,6 @@
 import type { Register, EngineInterface } from 'claude-code'
 import { coordinatorStart, coordinatorTurnEnd, registerCoordinator } from './coordinator'
+import { coordKey, isWorker, localStart, registerLocal, repoRoot } from './local'
 
 // Written by a fork of the main conversation: the writer sees the whole chat, served from cache.
 export const HANDOFF_PROMPT = `Write a handoff document for a fresh session that will continue this work. The new session will NOT see this conversation, only what you write. It must be able to continue as if it had been here: the user never re-explains anything, it never re-discovers what you already know, and it never repeats a mistake.
@@ -48,6 +49,7 @@ type Chains = { sessions: Record<string, Part>; chains: Record<string, string[]>
 
 let busy = false // module variables: a reload resets them, which only re-arms the nudge
 let nudged = false
+let worker = false // set at session.start: a headless worker the local coordinator started
 
 async function dirOf($: EngineInterface) {
   // Transcripts live in ~/.claude/projects/<project>/: keep handoffs beside them, global and per project.
@@ -86,8 +88,8 @@ async function agentsBusy($: EngineInterface) {
 const DESKTOP_START = 'mcp__ccd_session__start_session'
 const PROMPT_MAX = 30_000 // the app's session prompts are capped near 32k characters
 
-export const marker = (chain: string, part: number) => `[session-kit chain=${chain} part=${part}]`
-const MARKER = /\[session-kit chain=([a-z0-9-]+) part=(\d+)\]/
+export const marker = (chain: string, part: number, from: string) => `[session-kit chain=${chain} part=${part} from=${from}]`
+const MARKER = /\[session-kit chain=([a-z0-9-]+) part=(\d+)(?: from=([A-Za-z0-9_-]+))?\]/
 
 export const intro = (file: string, transcript: string, earlier: string[]) =>
   `[session-kit] The previous session reached its context limit and handed off to this one. The handoff below is saved at ${file}.` +
@@ -124,7 +126,7 @@ async function handoff($: EngineInterface, why: string) {
     await $.fs.write(index, JSON.stringify(chains, null, 2))
 
     const part = me.part + 1
-    const head = `${marker(me.chain, part)}\n${intro(file, transcriptPath, earlier)}`
+    const head = `${marker(me.chain, part, sid)}\n${intro(file, transcriptPath, earlier)}`
     const tools = await $.tool.list()
     if (tools.some(t => t.name === DESKTOP_START)) {
       // Desktop app: a new session from a card, so the old chat stays where it is. It records itself on its first prompt.
@@ -145,7 +147,10 @@ async function handoff($: EngineInterface, why: string) {
     // Terminal: no new window to open, so continue here. The old chat stays saved and /resume reopens it.
     await $.command.run({ command: 'clear' })
     nudged = false
-    chains.sessions[await $.session.id()] = { chain: me.chain, part }
+    const next = await $.session.id()
+    chains.sessions[next] = { chain: me.chain, part }
+    const key = coordKey(await repoRoot($))
+    if ((await $.store.get(key)) === sid) await $.store.set(key, next)
     await $.fs.write(index, JSON.stringify(chains, null, 2))
     await $.prompt.submit({ text: head + text })
     $.ui.toast(`Handed off: ${me.chain} part ${part}`)
@@ -159,6 +164,7 @@ async function handoff($: EngineInterface, why: string) {
 
 export const register: Register = (on, options) => {
   registerCoordinator(on)
+  registerLocal(on, String(options.worker_permission_mode ?? 'auto'))
   const threshold = Number(options.handoff_threshold ?? 400_000)
   const auto = options.auto_handoff !== false
   const early = threshold - 20_000 // from here, hand off at a natural stopping point
@@ -167,7 +173,11 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     const out = await next(e)
     await $.command.register({ name: 'session-handoff', description: 'Write a detailed handoff and continue in a fresh session', argumentHint: '[status]' })
-    await coordinatorStart($)
+    worker = await isWorker($)
+    if (!worker) {
+      await coordinatorStart($)
+      await localStart($)
+    }
     return out
   })
 
@@ -191,6 +201,9 @@ export const register: Register = (on, options) => {
         chains.sessions[sid] = { chain: m[1]!, part: Number(m[2]) }
         await $.fs.write(index, JSON.stringify(chains, null, 2))
       }
+      // The previous part coordinated local workers: this session hears them now.
+      const key = coordKey(await repoRoot($))
+      if (m[3] && (await $.store.get(key)) === m[3]) await $.store.set(key, sid)
     }
     return next(e)
   })
@@ -198,7 +211,7 @@ export const register: Register = (on, options) => {
   // A long autonomous turn can run past the limit with no turn end in sight: ask it to wrap up.
   on('tool.call', async ($, e, next) => {
     const out = await next(e)
-    if (!auto || nudged || busy || e.agentId !== undefined) return out
+    if (worker || !auto || nudged || busy || e.agentId !== undefined) return out
     const { context } = await $.session.usage()
     if ((context.tokens ?? 0) >= late && !(await handedOff($))) {
       nudged = true
@@ -209,6 +222,7 @@ export const register: Register = (on, options) => {
 
   on('turn.complete', async ($, e, next) => {
     const out = await next(e)
+    if (worker) return out // headless workers neither hand off nor coordinate
     if (e.agentId === undefined) await coordinatorTurnEnd($)
     if (!auto || busy || e.agentId !== undefined || e.reason !== 'answer') return out
     const tokens = (await $.session.usage()).context.tokens ?? 0
