@@ -120,6 +120,9 @@ async function handoff($: EngineInterface, why: string) {
       const r = await $.mcp.call('ccd_session', 'start_session', {
         title: `${me.chain} (part ${part})`,
         prompt: head + body,
+        // A fresh session (not a fork of this 400k chat) must say what it continues, in 80 characters or more.
+        context: 'fresh',
+        background: `Part ${part} of "${me.chain}": this continues a session that reached its context limit. Goal: ${goal}. The prompt holds the full handoff; it is also saved at ${file}.`,
         initiation: why.startsWith('manual') ? 'user_asked' : 'own_initiative',
       })
       if (r.isError) throw new Error(r.content.map(c => ('text' in c ? c.text : '')).join(' '))

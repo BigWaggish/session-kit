@@ -119,6 +119,10 @@ test('desktop: offers a new session as a card and leaves this chat as it is', as
   expect(start).toContain('build-the-thing-aaaaaa (part 2)')
   expect(start).toContain('[session-kit chain=build-the-thing-aaaaaa part=2]')
   expect(start).toContain('HANDOFF: Build the thing')
+  const args = JSON.parse(start.slice('start '.length))
+  const sent = args.args ?? args
+  expect(sent.context).toBe('fresh')
+  expect(sent.background.length).toBeGreaterThanOrEqual(80)
   expect(files[`${DIR}/build-the-thing-aaaaaa-part1.md`]).toBeDefined()
   // the next turn in the old chat does not offer it again
   did.length = 0
