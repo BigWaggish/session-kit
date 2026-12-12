@@ -19,6 +19,10 @@ If writing the handoff fails, nothing is cleared.
 - `/session-handoff status`: context size and settings
 - Settings (in `/config`): `handoff_threshold` (default 400000), `auto_handoff` (default on)
 
+## Coordinator (early, cloud only)
+
+`/coordinate <goal>` in a cloud session turns it into a coordinator (use Opus). It plans the goal into tasks, starts a worker cloud session per task (each on its own branch, with a model sized to the task, at most 2 at once), answers their questions, reviews and tests their work, notifies you per finished task, and asks your approval before the final merge. Its progress is in `.coordination/state.json`. Local (Windows) workers are not built yet.
+
 ## Install
 
 At the prompt of a Claude Code terminal session:
