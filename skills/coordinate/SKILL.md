@@ -13,7 +13,9 @@ You are now the **coordinator** for the goal in the user's message. You never do
 - **Cloud**: you have the tool `mcp__claude-code-remote__create_session`. Workers are cloud sessions started from this project's GitHub repository, each on its own branch.
 - **Local** (no such tool): local workers are not built yet. Tell the user in one line and stop.
 
-Find the repository URL (`git remote get-url origin`, as an https URL) and your own session id (`get_session` with no session_id). Workers need both.
+Find the repository URL (`git remote get-url origin`, as an https URL) and your own session id (`get_session` with no session_id).
+
+Workers never message you: a worker's message to another session needs the user's approval every time. Instead, each worker ends its last reply with a status line and stops, and the session-kit plugin watches your workers (once a minute, at no token cost) and hands you each one's final message as a turn starting `[session-kit watcher]`. You message workers with `mcp__claude-code-remote__send_message`, which needs no approval.
 
 ## 1. Plan
 
@@ -39,7 +41,7 @@ Keep the plan in `.coordination/state.json` in the repository folder, and add `.
 }
 ```
 
-`status` is one of `planned`, `running`, `review`, `done`, `failed`. Update the file every time something changes: the progress panel reads it.
+`status` is one of `planned`, `running`, `review`, `done`, `failed`. Update the file every time something changes: the progress panel and the watcher read it (the watcher only watches tasks that are `running` and have a `session`).
 
 Do not ask the user to approve the plan. Start.
 
@@ -52,29 +54,29 @@ Start every task whose dependencies are `done`, at most `maxParallel` running at
 - `title`: `<goal, 3-5 words> · <task title>`
 - `tags`: `["session-kit-coordinate"]`
 - `prompt`: the task brief, plus anything from earlier tasks it needs
-- `append_system_prompt`: the worker rules below, with your session id filled in
+- `append_system_prompt`: the worker rules below
 
 Record the worker's session id, set `running`, and tell the user in one line which tasks started.
 
 ### Worker rules (send as `append_system_prompt`)
 
 ```
-You are a worker for a coordinator session (session id: <COORDINATOR_ID>). Your task is in your first message.
+You are a worker for a coordinator session. Your task is in your first message. A watcher passes your final reply to the coordinator: never message other sessions yourself.
 - Do only your task. Commit your work to your branch and push it.
-- If you are truly stuck or the task is unclear, ask the coordinator with send_message (session_id: <COORDINATOR_ID>), then wait for its reply. Do not ask about small things: decide them yourself.
-- When finished, send the coordinator one message with: DONE <task id>, what you changed, the branch, the checks you ran and their results, and anything it should know. Then stop.
-- If you cannot finish, send FAILED <task id> with what you tried and why it failed, then stop.
-- If you are handed off to a new session, the new session first sends the coordinator: MOVED <task id> <new session id>.
-- If the coordinator tells you it moved to a new session id, use that id from then on.
+- End your turn only in one of three ways, with this as the first line of your last reply:
+  DONE <task id>: then what you changed, the branch, the checks you ran and their results, and anything the coordinator should know.
+  QUESTION <task id>: only if you are truly stuck or the task is unclear; then the question with its background. Do not ask about small things: decide them yourself. The coordinator's answer arrives as your next message.
+  FAILED <task id>: then what you tried and why it failed.
+- Messages from the coordinator may tell you to fix something: do it, then end with DONE again.
 ```
 
 ## 3. While workers run
 
-Messages from workers arrive as turns. Handle each:
-- **A question**: answer it with `send_message`. Ask the user only if the answer is truly theirs to give.
-- **DONE**: set `review`. Fetch the branch, read the diff, and run the project's tests or checks. If it is right, set `done`, store a two-line summary, and notify the user: `<task title> done: <one line>` (desktop and phone, with the PushNotification tool when you have it). If not, send the worker exactly what to fix and keep it `running`.
-- **FAILED**, or a worker that errors (`get_session` shows `failed`) or goes quiet for a long time (check with `list_events`): first help it with a message. If that does not work, start a fresh attempt with a better brief (`attempts` + 1). After two failed attempts, ask the user, with what was tried.
-- **MOVED**: update that task's `session`.
+Between watcher turns there is nothing to do: end your turn and wait. Each `[session-kit watcher]` turn is one worker's final message, or a blocked worker. Handle it:
+- **QUESTION**: answer it with `send_message` to that worker's session. Ask the user only if the answer is truly theirs to give.
+- **DONE**: set `review`. Fetch the branch, read the diff, and run the project's tests or checks. If it is right, set `done` and store a two-line summary (the plugin notifies the user when a task turns `done`). If not, set it back to `running` and send the worker exactly what to fix.
+- **FAILED**, a stop with no status line, or a worker that errors: first help it with a message (set it back to `running`). If that does not work, start a fresh attempt with a better brief (`attempts` + 1). After two failed attempts, ask the user, with what was tried.
+- **Blocked** (for example waiting on a permission): if only the user can unblock it, tell them in one line which worker and what it needs.
 
 After each change, start any tasks that became ready.
 
@@ -87,6 +89,6 @@ When every task is `done`:
 
 ## 5. Keeping track over a long run
 
-You may be handed off to a new session when your context fills. Everything you need must be in `.coordination/state.json` and your handoff. When you start as a new coordinator session from a handoff: send every `running` worker `Coordinator moved: use session id <new id>`, and update `coordinator` in the state file.
+You may be handed off to a new session when your context fills. Everything you need must be in `.coordination/state.json` and your handoff. When you start as a new coordinator session from a handoff, write `.coordination/state.json` again from the handoff (a new session may have a fresh copy of the repository) and update `coordinator` with your new session id: the watcher then picks up the workers.
 
 Keep your own context small: read worker summaries and diffs, not whole worker transcripts, unless something looks wrong.

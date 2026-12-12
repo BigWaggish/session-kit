@@ -1,4 +1,5 @@
 import type { Register, EngineInterface } from 'claude-code'
+import { coordinatorStart, coordinatorTurnEnd, registerCoordinator } from './coordinator'
 
 // Written by a fork of the main conversation: the writer sees the whole chat, served from cache.
 export const HANDOFF_PROMPT = `Write a handoff document for a fresh session that will continue this work. The new session will NOT see this conversation, only what you write. It must be able to continue as if it had been here: the user never re-explains anything, it never re-discovers what you already know, and it never repeats a mistake.
@@ -157,6 +158,7 @@ async function handoff($: EngineInterface, why: string) {
 }
 
 export const register: Register = (on, options) => {
+  registerCoordinator(on)
   const threshold = Number(options.handoff_threshold ?? 400_000)
   const auto = options.auto_handoff !== false
   const early = threshold - 20_000 // from here, hand off at a natural stopping point
@@ -165,6 +167,7 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     const out = await next(e)
     await $.command.register({ name: 'session-handoff', description: 'Write a detailed handoff and continue in a fresh session', argumentHint: '[status]' })
+    await coordinatorStart($)
     return out
   })
 
@@ -206,6 +209,7 @@ export const register: Register = (on, options) => {
 
   on('turn.complete', async ($, e, next) => {
     const out = await next(e)
+    if (e.agentId === undefined) await coordinatorTurnEnd($)
     if (!auto || busy || e.agentId !== undefined || e.reason !== 'answer') return out
     const tokens = (await $.session.usage()).context.tokens ?? 0
     if (tokens < early) return out

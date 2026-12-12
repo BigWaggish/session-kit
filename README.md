@@ -21,7 +21,7 @@ If writing the handoff fails, nothing is cleared.
 
 ## Coordinator (early, cloud only)
 
-`/coordinate <goal>` in a cloud session turns it into a coordinator (use Opus). It plans the goal into tasks, starts a worker cloud session per task (each on its own branch, with a model sized to the task, at most 2 at once), answers their questions, reviews and tests their work, notifies you per finished task, and asks your approval before the final merge. Its progress is in `.coordination/state.json`. Local (Windows) workers are not built yet.
+`/coordinate <goal>` in a cloud session turns it into a coordinator (use Opus). It plans the goal into tasks, starts a worker cloud session per task (each on its own branch, with a model sized to the task, at most 2 at once), answers their questions, reviews and tests their work, and asks your approval before the final merge. Workers never message the coordinator (that needs approval each time): they end with a DONE / QUESTION / FAILED line and stop, and the plugin's watcher checks them once a minute and hands each final message to the coordinator. A Coordinator panel shows progress (`/coordinate-panel` reopens it) and you get a notification per finished task. State is in `.coordination/state.json`. Local (Windows) workers are not built yet.
 
 ## Install
 
