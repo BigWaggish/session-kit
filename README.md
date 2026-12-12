@@ -1,0 +1,39 @@
+# session-kit
+
+A personal Claude Code toolkit (a mod). Current features:
+
+## Context handoff
+
+Long sessions lose quality as context fills. When a session nears 400k tokens, session-kit:
+
+1. Waits for a natural stopping point between 380k and 420k (a finished piece of work, not a pause to ask a small question), and for any running agents to finish. Past 420k it asks Claude to finish its current step and hands off at the end of that turn.
+2. Has the session write a detailed handoff (goal, the user's instructions quoted verbatim, verified vs unverified work, failed approaches, exact commands, next step, and the history of the whole chain).
+3. Saves it to `~/.claude/projects/<project>/handoffs/<chain>-part<N>.md`, records the chain in `chains.json` there, clears the conversation and continues in the fresh session immediately.
+
+If writing the handoff fails, nothing is cleared.
+
+- `/session-handoff`: hand off now
+- `/session-handoff status`: context size and settings
+- Settings (in `/config`): `handoff_threshold` (default 400000), `auto_handoff` (default on)
+
+## Install
+
+At the prompt of a Claude Code terminal session:
+
+```
+/plugin install session-kit --marketplace BigWaggish/session-kit
+```
+
+From a shell:
+
+```
+claude plugin install session-kit --marketplace BigWaggish/session-kit
+```
+
+In the desktop app: click + next to the prompt box, then Plugins, Add marketplace with `BigWaggish/session-kit`, then Add plugin.
+
+A private repository installs only on machines that hold a git credential for github.com (an SSH key, or `gh auth login` then `gh auth setup-git`).
+
+## Develop
+
+`claude plugin validate .` and `claude plugin test .`

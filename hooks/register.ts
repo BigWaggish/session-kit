@@ -1,0 +1,168 @@
+import type { Register, EngineInterface } from 'claude-code'
+
+// Written by a fork of the main conversation: the writer sees the whole chat, served from cache.
+export const HANDOFF_PROMPT = `Write a handoff document for a fresh session that will continue this work. The new session will NOT see this conversation, only what you write. It must be able to continue as if it had been here: the user never re-explains anything, it never re-discovers what you already know, and it never repeats a mistake.
+
+Rules:
+- Completeness over brevity. Cut only fluff: greetings, repetition, abandoned exploration, raw tool output. Keep every fact, decision, constraint and detail that could matter.
+- Quote the user's own words for requirements, preferences, corrections and prohibitions. Do not paraphrase them.
+- Only messages the user typed count as the user's words. Hook feedback, system reminders, plugin messages (such as [session-kit] ones) and your own text do not. Something you proposed and the user merely accepted is a decision, not a user requirement.
+- Keep exact values: file paths, commands, names, IDs, numbers, versions, error messages. Mark anything unconfirmed as "(unconfirmed)".
+- Include short code snippets only where a paraphrase would lose meaning.
+- Write "None" for an empty section. Write in the language the user used.
+
+Start with one line: "HANDOFF: <the goal in one sentence>". Then these sections, in order:
+
+## 0. Chain history
+If this conversation began from an earlier [session-kit] handoff, carry that history forward: a condensed account of every earlier part (what each achieved and decided) and the list of earlier handoff files, so nothing from earlier parts is lost. Otherwise "None".
+## 1. Goal and scope
+What is being built or done, and what the user ruled out.
+## 2. User's instructions, preferences and corrections
+Verbatim quotes where possible: how they like to work, tone, format, what needs asking first, what must never be done.
+## 3. Current state
+The last completed step and where things stand right now.
+## 4. Verified
+Checks actually run and seen to pass (tests, builds, command output), with results.
+## 5. Done but unverified / discussed but not done
+Two separate lists.
+## 6. Failed or rejected approaches
+What was tried or decided against, and why, so it is not retried.
+## 7. Key facts found
+Files and what they do now, root causes, names, numbers, API shapes, config values.
+## 8. Tools and environment
+Exact commands to build, run and test (working directory, env vars), required versions or logins, hooks or guards that block actions and the right way around them.
+## 9. Loose ends
+Running processes, uncommitted or unsaved changes, temp files.
+## 10. Decisions and reasons
+## 11. Next step
+Quote the user's most recent explicit request verbatim, then say exactly where you stopped on it and the concrete next action. If it is finished, write "Wait for the user's next instruction." Do not invent new work.
+## 12. Open questions for the user
+Each with its background, the options, and your recommendation.`
+
+const NUDGE = `[session-kit] This conversation is past its context limit. Finish the step you are on, then stop and end your turn so the session can hand off to a fresh one. Do not start new work.`
+
+// The chain index, one file per project: which session is which part of which chain.
+type Part = { chain: string; part: number; file?: string }
+type Chains = { sessions: Record<string, Part>; chains: Record<string, string[]> }
+
+let busy = false // module variables: a reload resets them, which only re-arms the nudge
+let nudged = false
+
+async function dirOf($: EngineInterface) {
+  // Transcripts live in ~/.claude/projects/<project>/: keep handoffs beside them, global and per project.
+  const { transcriptPath } = await $.session.info()
+  const cut = transcriptPath.lastIndexOf('/')
+  return { dir: cut > 0 ? `${transcriptPath.slice(0, cut)}/handoffs` : `${await $.session.root()}/.claude/handoffs`, transcriptPath }
+}
+
+async function readChains($: EngineInterface, file: string): Promise<Chains> {
+  try {
+    if (await $.fs.exists(file)) return JSON.parse(await $.fs.read(file)) as Chains
+  } catch { /* a broken index starts over; the handoff files themselves stay */ }
+  return { sessions: {}, chains: {} }
+}
+
+export const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'session'
+
+async function agentsBusy($: EngineInterface) {
+  return (await $.agent.list()).some(a => a.status === 'running' || a.status === 'pending')
+}
+
+export const intro = (file: string, transcript: string, earlier: string[]) =>
+  `[session-kit] The previous session reached its context limit and handed off to this one. The handoff below is saved at ${file}.` +
+  (earlier.length ? ` Earlier handoffs in this chain: ${earlier.join(', ')}.` : '') +
+  (transcript ? ` The previous full transcript is at ${transcript}: search it (e.g. with grep) for any exact detail the handoff lacks.` : '') +
+  ` Continue the work now from "Next step"; only if it says to wait for the user, reply with a one-line status and wait.\n\n`
+
+async function handoff($: EngineInterface, why: string) {
+  if (busy) return
+  busy = true
+  try {
+    $.ui.status('session-kit: writing handoff…')
+    const reply = await $.model.fork({ prompt: HANDOFF_PROMPT })
+    // Nothing is cleared unless the handoff exists: a failure leaves the chat as it was.
+    if (!reply.isAnswered || !reply.text.trim()) {
+      $.ui.log(`session-kit: handoff not written (${reply.isAnswered ? 'empty reply' : reply.reason}); conversation left as is`)
+      return
+    }
+    const text = reply.text.trim()
+    const { dir, transcriptPath } = await dirOf($)
+    const index = `${dir}/chains.json`
+    const chains = await readChains($, index)
+    const sid = await $.session.id()
+    const goal = /^HANDOFF:\s*(.+)$/m.exec(text)?.[1] ?? 'session'
+    const me = chains.sessions[sid] ?? { chain: `${slug(goal)}-${sid.slice(0, 6)}`, part: 1 }
+    const file = `${dir}/${me.chain}-part${me.part}.md`
+    const earlier = chains.chains[me.chain] ?? []
+    await $.fs.write(file, `<!-- part ${me.part} of ${me.chain} · ${why} · transcript: ${transcriptPath || 'none'} -->\n${text}\n`)
+    chains.sessions[sid] = { ...me, file }
+    chains.chains[me.chain] = [...earlier, file]
+    await $.fs.write(index, JSON.stringify(chains, null, 2))
+
+    await $.command.run({ command: 'clear' })
+    nudged = false
+    const next = await $.session.id()
+    chains.sessions[next] = { chain: me.chain, part: me.part + 1 }
+    await $.fs.write(index, JSON.stringify(chains, null, 2))
+    await $.prompt.submit({ text: intro(file, transcriptPath, earlier) + text })
+    $.ui.toast(`Handed off: ${me.chain} part ${me.part + 1}`)
+  } catch (err) {
+    $.ui.log(`session-kit: handoff failed: ${String(err)}. Any saved handoff is in the project's handoffs folder.`)
+  } finally {
+    busy = false
+    $.ui.status(undefined)
+  }
+}
+
+export const register: Register = (on, options) => {
+  const threshold = Number(options.handoff_threshold ?? 400_000)
+  const auto = options.auto_handoff !== false
+  const early = threshold - 20_000 // from here, hand off at a natural stopping point
+  const late = threshold + 20_000 // from here, hand off at the next turn end regardless
+
+  on('session.start', async ($, e, next) => {
+    const out = await next(e)
+    await $.command.register({ name: 'session-handoff', description: 'Write a detailed handoff and continue in a fresh session', argumentHint: '[status]' })
+    return out
+  })
+
+  on('command.run', { command: 'session-handoff' }, async ($, e) => {
+    const { context } = await $.session.usage()
+    const status = `context ${context.tokens ?? '?'} · hands off between ${early} and ${late} · auto ${auto ? 'on' : 'off'}`
+    if (e.args.trim() === 'status') return { text: status }
+    // Run after this command returns: /clear can't run inside the command that asked for it.
+    $.clock.after(0, () => void handoff($, 'manual /session-handoff'))
+    return { text: `${status}\nWriting handoff…` }
+  })
+
+  // A long autonomous turn can run past the limit with no turn end in sight: ask it to wrap up.
+  on('tool.call', async ($, e, next) => {
+    const out = await next(e)
+    if (!auto || nudged || busy || e.agentId !== undefined) return out
+    const { context } = await $.session.usage()
+    if ((context.tokens ?? 0) >= late) {
+      nudged = true
+      void $.prompt.submit({ text: NUDGE, wait: false })
+    }
+    return out
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    const out = await next(e)
+    if (!auto || busy || e.agentId !== undefined || e.reason !== 'answer') return out
+    const tokens = (await $.session.usage()).context.tokens ?? 0
+    if (tokens < early) return out
+    // Wait for every agent to finish: its result arrives as a new turn, which checks again.
+    if (await agentsBusy($)) return out
+    if (tokens < late) {
+      const verdict = await $.model.classify(
+        `Context: the assistant's final message of a turn. Did the assistant finish a larger piece of work and is now waiting for the user's next task ("finished"), or is it mid-work, e.g. stopped partway to ask a small question or to report progress ("midway")?\n\n${e.answer.slice(-4000)}`,
+        ['finished', 'midway'],
+        { model: 'haiku' },
+      ).catch(() => undefined)
+      if (verdict !== 'finished') return out
+    }
+    $.clock.after(0, () => void handoff($, `context ${tokens} tokens`))
+    return out
+  })
+}

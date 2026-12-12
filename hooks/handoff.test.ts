@@ -1,0 +1,108 @@
+import { expect, mock, test } from 'claude-code/testing'
+import type { On } from 'claude-code'
+
+type Fork = { isAnswered: true; text: string } | { isAnswered: false; reason: string }
+type World = { tokens: number; fork?: Fork; verdict?: string; agents?: string[]; files?: Record<string, string> }
+
+const DIR = '/home/u/.claude/projects/p/handoffs'
+
+// The engine beneath the mod: a session at `tokens`, and a record of what the mod did.
+function world(on: On, w: World) {
+  const did: string[] = []
+  const files: Record<string, string> = { ...w.files }
+  let sid = 'aaaaaa-old'
+  const clock = mock.clock(on)
+  on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: w.tokens, window: 1_000_000 } } as never }))
+  on('session.root', () => ({ value: '/proj' }))
+  on('session.id', () => ({ value: sid }))
+  on('session.info', () => ({ value: { transcriptPath: '/home/u/.claude/projects/p/old.jsonl' } as never }))
+  on('agent.list', () => ({ value: (w.agents ?? []).map(status => ({ status })) as never }))
+  on('model.fork', () => ({ value: (w.fork ?? { isAnswered: true, text: 'HANDOFF: Build the thing\n## 0. Chain history\nNone' }) as never }))
+  on('model.classify', () => ({ value: w.verdict as never }))
+  on('fs.exists', (_$, e) => ({ value: e.path in files }))
+  on('fs.read', (_$, e) => ({ value: files[e.path] as never }))
+  on('fs.write', (_$, e) => { files[e.path] = e.text; did.push(`write ${e.path}`); return { value: undefined } })
+  on('command.run', (_$, e) => { did.push(`/${e.command}`); if (e.command === 'clear') sid = 'bbbbbb-new'; return { text: '' } })
+  on('prompt.submit', (_$, e) => { did.push(`submit ${e.text}`); return { text: e.text } })
+  on('turn.complete', () => ({ text: '' }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.log', (_$, e) => { did.push(`log ${(e as { text: string }).text}`); return { value: undefined } })
+  return { did, files, clock }
+}
+
+const endTurn = { answer: 'All done, the feature works and tests pass.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as const
+const handedOff = (did: string[]) => did.includes('/clear')
+
+test('past 420k: hands off at the turn end, whatever the stopping point', async ($, on) => {
+  const { did, files, clock } = world(on, { tokens: 425_000, verdict: 'midway' })
+  await $.turn.complete(endTurn)
+  await clock.advance(1)
+  const file = `${DIR}/build-the-thing-aaaaaa-part1.md`
+  expect(files[file]).toContain('HANDOFF: Build the thing')
+  const chains = JSON.parse(files[`${DIR}/chains.json`]!)
+  expect(chains.sessions['aaaaaa-old']).toEqual({ chain: 'build-the-thing-aaaaaa', part: 1, file })
+  expect(chains.sessions['bbbbbb-new']).toEqual({ chain: 'build-the-thing-aaaaaa', part: 2 })
+  const submit = did.findIndex(d => d.startsWith('submit'))
+  expect(submit).toBeGreaterThan(did.indexOf('/clear'))
+  expect(did[submit]).toContain(file)
+  expect(did[submit]).toContain('old.jsonl')
+  expect(did[submit]).toContain('Continue the work now')
+})
+
+test('380k-420k: hands off only at a finished piece of work', async ($, on) => {
+  const { did, clock } = world(on, { tokens: 390_000, verdict: 'finished' })
+  await $.turn.complete(endTurn)
+  await clock.advance(1)
+  expect(handedOff(did)).toBe(true)
+})
+
+test('380k-420k: midway through work, it waits', async ($, on) => {
+  const { did, clock } = world(on, { tokens: 390_000, verdict: 'midway' })
+  await $.turn.complete(endTurn)
+  await clock.advance(1)
+  expect(did).toEqual([])
+})
+
+test('below 380k: nothing happens', async ($, on) => {
+  const { did, clock } = world(on, { tokens: 100_000, verdict: 'finished' })
+  await $.turn.complete(endTurn)
+  await clock.advance(1)
+  expect(did).toEqual([])
+})
+
+test('a running agent holds the handoff back', async ($, on) => {
+  const { did, clock } = world(on, { tokens: 450_000, agents: ['running'] })
+  await $.turn.complete(endTurn)
+  await clock.advance(1)
+  expect(did).toEqual([])
+})
+
+test('a failed fork never clears the conversation', async ($, on) => {
+  const { did, clock } = world(on, { tokens: 450_000, fork: { isAnswered: false, reason: 'api-error' } })
+  await $.turn.complete(endTurn)
+  await clock.advance(1)
+  expect(handedOff(did)).toBe(false)
+  expect(did.some(d => d.startsWith('write'))).toBe(false)
+})
+
+test('auto off: the threshold does nothing', { options: { auto_handoff: false } }, async ($, on) => {
+  const { did, clock } = world(on, { tokens: 450_000 })
+  await $.turn.complete(endTurn)
+  await clock.advance(1)
+  expect(did).toEqual([])
+})
+
+test('a later part keeps its chain and lists the earlier handoffs', async ($, on) => {
+  const part1 = `${DIR}/build-the-thing-zzzzzz-part1.md`
+  const index = { sessions: { 'aaaaaa-old': { chain: 'build-the-thing-zzzzzz', part: 2 } }, chains: { 'build-the-thing-zzzzzz': [part1] } }
+  const { did, files, clock } = world(on, { tokens: 450_000, files: { [`${DIR}/chains.json`]: JSON.stringify(index) } })
+  await $.turn.complete(endTurn)
+  await clock.advance(1)
+  const part2 = `${DIR}/build-the-thing-zzzzzz-part2.md`
+  expect(files[part2]).toBeDefined()
+  const chains = JSON.parse(files[`${DIR}/chains.json`]!)
+  expect(chains.chains['build-the-thing-zzzzzz']).toEqual([part1, part2])
+  expect(chains.sessions['bbbbbb-new'].part).toBe(3)
+  expect(did.find(d => d.startsWith('submit'))).toContain(part1)
+})
