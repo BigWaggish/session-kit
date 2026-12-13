@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 type Fork = { isAnswered: true; text: string } | { isAnswered: false; reason: string }
-type World = { desktop?: boolean; tokens: number; fork?: Fork; verdict?: string; agents?: string[]; files?: Record<string, string> }
+type World = { desktop?: boolean; cloud?: { dirty: boolean };  tokens: number; fork?: Fork; verdict?: string; agents?: string[]; files?: Record<string, string> }
 
 const DIR = '/home/u/.claude/projects/p/handoffs'
 
@@ -13,7 +13,13 @@ function world(on: On, w: World) {
   let sid = 'aaaaaa-old'
   const clock = mock.clock(on)
   mock.store(on)
-  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'not a git repository' } as never }))
+  on('process.run', (_$, e) => {
+    const a = e.argv.slice(3).join(' ')
+    if (!w.cloud) return { value: { exitCode: 1, stdout: '', stderr: 'not a git repository' } as never }
+    did.push(`git ${a}`)
+    const out: Record<string, string> = { 'rev-parse --show-toplevel': '/proj', 'remote get-url origin': 'https://github.com/me/proj.git', 'branch --show-current': 'work', 'rev-parse HEAD': 'head1', 'status --porcelain': w.cloud.dirty ? ' M a.ts' : '', 'write-tree': 'tree1', 'rev-parse --absolute-git-dir': '/proj/.git' }
+    return { value: { exitCode: 0, stdout: out[a] ?? (a.startsWith('commit-tree') ? 'snap1' : ''), stderr: '' } as never }
+  })
   on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: w.tokens, window: 1_000_000 } } as never }))
   on('session.root', () => ({ value: '/proj' }))
   on('session.id', () => ({ value: sid }))
@@ -27,7 +33,7 @@ function world(on: On, w: World) {
   on('command.run', (_$, e) => { did.push(`/${e.command}`); if (e.command === 'clear') sid = 'bbbbbb-new'; return { text: '' } })
   on('prompt.submit', (_$, e) => { did.push(`submit ${e.text}`); return { text: e.text } })
   on('turn.complete', () => ({ text: '' }))
-  on('tool.list', () => ({ value: (w.desktop ? [{ name: 'mcp__ccd_session__start_session' }] : []) as never }))
+  on('tool.list', () => ({ value: [...(w.desktop || w.cloud ? [{ name: 'mcp__ccd_session__start_session' }] : []), ...(w.cloud ? [{ name: 'mcp__claude-code-remote__create_session' }] : [])] as never }))
   on('mcp.call', (_$, e) => { did.push(`start ${JSON.stringify(e)}`); return { value: { content: [{ type: 'text', text: 'task_1' }], isError: false } as never } })
   on('ui.toast', () => ({ value: undefined }))
   on('ui.status', () => ({ value: undefined }))
@@ -146,4 +152,31 @@ test('a title already used that day gets a number', async ($, on) => {
   await $.turn.complete(endTurn)
   await clock.advance(1)
   expect(files[`${DIR}/1970-01-01-build-the-thing-2-part1.md`]).toBeDefined()
+})
+
+test('cloud: starts the next part itself, no card, with unsaved work on a snapshot branch', async ($, on) => {
+  const { did, clock } = world(on, { cloud: { dirty: true }, tokens: 425_000 })
+  await $.turn.complete(endTurn)
+  await clock.advance(1)
+  expect(did).toContain('git push origin snap1:refs/heads/handoff/1970-01-01-build-the-thing-part2')
+  expect(did.some(d => d.startsWith('git add -A'))).toBe(true)
+  const start = JSON.parse(did.find(d => d.startsWith('start'))!.slice('start '.length))
+  expect(start.server).toBe('claude-code-remote')
+  expect(start.tool).toBe('create_session')
+  const sent = start.args
+  expect(sent.source_url).toBe('https://github.com/me/proj')
+  expect(sent.source_revision).toBe('handoff/1970-01-01-build-the-thing-part2')
+  expect(sent.outcome_branch).toBe('work')
+  expect(sent.prompt).toContain('[session-kit chain=1970-01-01-build-the-thing part=2 from=aaaaaa-old]')
+  expect(sent.prompt).toContain('HANDOFF: Build the thing')
+  expect(handedOff(did)).toBe(false)
+})
+
+test('cloud, clean checkout: pushes its own branch and starts from it', async ($, on) => {
+  const { did, clock } = world(on, { cloud: { dirty: false }, tokens: 425_000 })
+  await $.turn.complete(endTurn)
+  await clock.advance(1)
+  expect(did).toContain('git push origin head1:refs/heads/work')
+  const sent = JSON.parse(did.find(d => d.startsWith('start'))!.slice('start '.length)).args
+  expect(sent.source_revision).toBe('work')
 })

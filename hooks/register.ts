@@ -87,6 +87,34 @@ async function agentsBusy($: EngineInterface) {
 // The desktop app's own tool for starting a session: a card the person clicks, the old chat left as it is.
 const DESKTOP_START = 'mcp__ccd_session__start_session'
 const PROMPT_MAX = 30_000 // the app's session prompts are capped near 32k characters
+// A cloud session's own tool: starts a session at once, nested under this one, no click.
+const CLOUD_START = 'mcp__claude-code-remote__create_session'
+
+// The repo and revision a cloud continuation starts from. Uncommitted work (untracked files too) is
+// snapshotted into a commit through a scratch index, so the person's branch and files stay untouched.
+async function cloudSource($: EngineInterface, snapshot: string): Promise<{ source_url?: string; source_revision?: string; outcome_branch?: string }> {
+  const root = await repoRoot($)
+  const git = (args: string[], env?: Record<string, string>) => $.process.run(['git', '-C', root, ...args], { env, timeoutMs: 120_000 })
+  const url = (await git(['remote', 'get-url', 'origin'])).stdout.trim()
+  const gh = /github\.com[/:]([^/]+\/[^/]+?)(?:\.git)?$/.exec(url)?.[1]
+  if (!gh) return {}
+  const branch = (await git(['branch', '--show-current'])).stdout.trim()
+  const head = (await git(['rev-parse', 'HEAD'])).stdout.trim()
+  let rev = head
+  if ((await git(['status', '--porcelain'])).stdout.trim()) {
+    const env = { GIT_INDEX_FILE: `${(await git(['rev-parse', '--absolute-git-dir'])).stdout.trim()}/session-kit-handoff-index` }
+    await git(['read-tree', 'HEAD'], env)
+    await git(['add', '-A'], env)
+    const tree = (await git(['write-tree'], env)).stdout.trim()
+    rev = (await git(['commit-tree', tree, '-p', head, '-m', 'session-kit handoff: uncommitted work'])).stdout.trim()
+  }
+  // A clean checkout pushes its own branch; unsaved work, or a branch that won't push, goes to the snapshot branch.
+  let target = rev === head && branch ? branch : snapshot
+  let pushed = await git(['push', 'origin', `${rev}:refs/heads/${target}`])
+  if (pushed.exitCode !== 0 && target !== snapshot) pushed = await git(['push', 'origin', `${rev}:refs/heads/${(target = snapshot)}`])
+  if (pushed.exitCode !== 0) throw new Error(`could not push ${target}: ${pushed.stderr.trim()}`)
+  return { source_url: `https://github.com/${gh}`, source_revision: target, ...(branch ? { outcome_branch: branch } : {}) }
+}
 
 export const marker = (chain: string, part: number, from: string) => `[session-kit chain=${chain} part=${part} from=${from}]`
 const MARKER = /\[session-kit chain=([a-z0-9-]+) part=(\d+)(?: from=([A-Za-z0-9_-]+))?\]/
@@ -128,9 +156,23 @@ async function handoff($: EngineInterface, why: string) {
     const part = me.part + 1
     const head = `${marker(me.chain, part, sid)}\n${intro(file, transcriptPath, earlier)}`
     const tools = await $.tool.list()
+    const body = text.length > PROMPT_MAX - head.length ? `${text.slice(0, PROMPT_MAX - head.length - 200)}\n\n[cut short: read the rest in ${file}]` : text
+    if (tools.some(t => t.name === CLOUD_START)) {
+      // Cloud: the new session gets its own container, so it gets the repo and any unsaved work through git.
+      // The old session stays in the sidebar, and its full transcript can be read with list_events.
+      const src = await cloudSource($, `handoff/${me.chain}-part${part}`)
+      const r = await $.mcp.call('claude-code-remote', 'create_session', {
+        title: `${titles[me.chain]} (part ${part})`,
+        prompt: `${head}The previous session's container (and the files named above) is gone: read anything the handoff lacks from session ${sid} with the list_events tool.${src.source_revision ? ` You start on ${src.source_revision}, which holds its saved and unsaved work.` : ''}\n\n${body}`,
+        ...src,
+      })
+      if (r.isError) throw new Error(r.content.map(c => ('text' in c ? c.text : '')).join(' '))
+      $.ui.toast(`Handed off: part ${part} started in a new session`, { timeoutMs: 15_000 })
+      $.ui.log(`session-kit: handoff saved to ${file}. Part ${part} is running in a new session; this chat stays as it is.`)
+      return
+    }
     if (tools.some(t => t.name === DESKTOP_START)) {
       // Desktop app: a new session from a card, so the old chat stays where it is. It records itself on its first prompt.
-      const body = text.length > PROMPT_MAX - head.length ? `${text.slice(0, PROMPT_MAX - head.length - 200)}\n\n[cut short: read the rest in ${file}]` : text
       const r = await $.mcp.call('ccd_session', 'start_session', {
         title: `${titles[me.chain]} (part ${part})`,
         prompt: head + body,

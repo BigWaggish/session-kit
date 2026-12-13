@@ -10,6 +10,7 @@ Long sessions lose quality as context fills. When a session nears 400k tokens, s
 2. Has the session write a detailed handoff (goal, the user's instructions quoted verbatim, verified vs unverified work, failed approaches, exact commands, next step, and the history of the whole chain).
 3. Saves it to `~/.claude/projects/<project>/handoffs/<date>-<title>-part<N>.md` (e.g. `2026-12-13-fix-login-redirect-bug-part1.md`) and records the chain in `chains.json` there.
 4. Continues in a fresh session:
+   - **Cloud session:** the next part starts by itself, no click, nested under the old session in the sidebar. Any uncommitted work is pushed to a `handoff/<chain>-partN` branch first (your branch and files are left as they are), and the new session starts from it.
    - **Desktop app:** a new-session card appears; one click starts the next part as its own session, which continues the work immediately. The old chat stays untouched in the sidebar.
    - **Terminal:** the conversation is cleared and continues in place immediately. The old chat stays saved; `/resume` reopens it.
 
