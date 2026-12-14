@@ -13,16 +13,37 @@ You are now the **coordinator** for the goal in the user's message. You never do
 - **Cloud**: you have the tool `mcp__claude-code-remote__create_session`. Workers are cloud sessions started from this project's GitHub repository, each on its own branch. Find the repository URL (`git remote get-url origin`, as an https URL) and your own session id (`get_session` with no session_id).
 - **Local** (no such tool, but you have `mcp__session-kit__start_worker`): workers run headless on this computer from the local files, each in its own git worktree under `.coordination/worktrees/` on its own branch. No GitHub needed, but the folder must be a git repository with at least one commit: if it is not, ask the user whether to run `git init` and commit. Workers commit to their branches; nothing is pushed.
 
+### Advisor check
+
+Sonnet workers should have Opus as their advisor. In the cloud this is Claude Code's default; locally `start_worker` adds it. Either can change without notice, so check once at the start of every run, from the repository folder:
+
+- Cloud: `mkdir -p .coordination && echo ok | claude -p --model sonnet --debug-file .coordination/advisor-check.log >/dev/null 2>&1; grep -q 'Server-side tool enabled' .coordination/advisor-check.log && echo ADVISOR_ON || echo ADVISOR_OFF`
+- Local: the same command with `--advisor opus` after `--model sonnet`.
+
+ADVISOR_ON: use `sonnet` for tricky tasks, and locally pass `advisor: true` to `start_worker` for every `sonnet` task. ADVISOR_OFF: tell the user in one line that the advisor is unavailable, use `opus` for tricky tasks, and never pass `advisor: true`. Record the result as `"advisor": true|false` in the state file.
+
 Workers never message you. Each worker ends its last reply with a status line and stops, and the session-kit plugin hands you each one's final message as a turn starting `[session-kit watcher]` (it checks once a minute, at no token cost). You message a worker with `mcp__claude-code-remote__send_message` (cloud) or `mcp__session-kit__message_worker` (local); neither needs approval.
 
-## 1. Plan
+## 1. Sharpen the goal
+
+Before planning, rewrite the user's goal into the prompt you will work from. Keep every concrete fact, file, name and constraint they gave. Cut filler and hedging. State the outcome they want and why, and raise it to the best complete version they would want: finished, tested, verified. Do not add rules, steps or constraints they did not ask for; where they left the how open, leave it open. Show the rewritten goal to the user in one short block, then start: do not wait for approval. If the goal is too unclear to rewrite, ask the user instead.
+
+## 2. Plan
 
 Break the goal into tasks. For each task write down:
 - **id** (`t1`, `t2`, ...) and a short title
-- **brief**: what done looks like, the files or areas it touches, how to verify it
+- **brief**: what done looks like, the files or areas it touches, how to verify it (see "Writing a brief" below)
 - **depends on**: tasks whose results it needs
-- **model**: `haiku` for mechanical work, `sonnet` for normal work, `opus` for design-heavy or tricky work
+- **model**: `haiku` for mechanical work, `sonnet` for normal work, `opus` for design-heavy work where every step needs deep judgment. Tricky work goes to `sonnet` when the advisor check passed (it consults Opus at hard points, which costs less usage than running on Opus throughout), otherwise to `opus`.
 - **branch**: `coord/<goal-slug>/<id>-<task-slug>`
+
+### Writing a brief
+
+The brief is the worker's whole prompt, so it decides the quality of the work. Write it the way you would brief a skilled engineer who has never seen this project:
+- Say what to achieve and why it matters, not step-by-step how. The worker reads the code itself.
+- Say what done looks like and how to check it.
+- Give the context it cannot find in the repository: the user's intent, decisions from earlier tasks, interfaces other tasks rely on.
+- Add a constraint only when it matters, and give its reason. Do not pile up rules, don'ts or emphasis (CRITICAL, MUST): recent models follow instructions literally, and over-constrained prompts produce worse work.
 
 Two tasks that touch the same files or area never run at the same time: make one depend on the other.
 
@@ -30,9 +51,11 @@ Keep the plan in `.coordination/state.json` in the repository folder, and add `.
 
 ```json
 {
-  "goal": "...",
+  "request": "<the user's goal as they typed it>",
+  "goal": "<your sharpened goal>",
   "coordinator": "<your session id>",
   "maxParallel": 2,
+  "advisor": true,
   "tasks": [
     { "id": "t1", "title": "...", "model": "sonnet", "dependsOn": [], "branch": "coord/...", "status": "planned", "session": null, "attempts": 0, "summary": null }
   ]
@@ -43,11 +66,11 @@ Keep the plan in `.coordination/state.json` in the repository folder, and add `.
 
 Do not ask the user to approve the plan. Start.
 
-## 2. Start workers
+## 3. Start workers
 
 Start every task whose dependencies are `done`, at most `maxParallel` running at once (the user is on the Pro plan: never more than 2 unless they say so).
 
-**Local**: call `start_worker` with `task_id`, `prompt` (the task brief, plus anything from earlier tasks it needs), `model`, `branch`, and `base` (a dependency's branch when it builds on one). It returns the worker's session id: record it, set `running`. The worker rules are added for you.
+**Local**: call `start_worker` with `task_id`, `prompt` (the task brief, plus anything from earlier tasks it needs), `model`, `advisor` (see the advisor check), `branch`, and `base` (a dependency's branch when it builds on one). It returns the worker's session id: record it, set `running`. The worker rules are added for you.
 
 **Cloud**: for each, call `create_session` with:
 - `source_url`: the repository URL; `source_revision`: the base branch (or a dependency's branch when it builds on it)
@@ -72,7 +95,7 @@ You are a worker for a coordinator session. Your task is in your first message. 
 - Messages from the coordinator may tell you to fix something: do it, then end with DONE again.
 ```
 
-## 3. While workers run
+## 4. While workers run
 
 Between watcher turns there is nothing to do: end your turn and wait. Each `[session-kit watcher]` turn is one worker's final message, or a blocked worker. Handle it:
 - **QUESTION**: answer it with `send_message` (cloud) or `message_worker` (local) to that worker's session. Ask the user only if the answer is truly theirs to give.
@@ -82,14 +105,14 @@ Between watcher turns there is nothing to do: end your turn and wait. Each `[ses
 
 After each change, start any tasks that became ready.
 
-## 4. Finish
+## 5. Finish
 
 When every task is `done`:
 1. Make an integration branch `coord/<goal-slug>/final` from the base branch, merge every task branch into it, resolve conflicts, and run the full tests. Locally, remove the finished worktrees afterwards (`git worktree remove .coordination/worktrees/<id>`).
 2. Give the user the result: what was built, per task one line, test results, and anything left open.
 3. Ask the user to approve the final step (merging into the base branch, or opening a pull request: ask which). Do nothing to the base branch until they say yes.
 
-## 5. Keeping track over a long run
+## 6. Keeping track over a long run
 
 You may be handed off to a new session when your context fills. Everything you need must be in `.coordination/state.json` and your handoff. When you start as a new coordinator session from a handoff, write `.coordination/state.json` again from the handoff (a new session may have a fresh copy of the repository) and update `coordinator` with your new session id: the watcher then picks up the workers.
 

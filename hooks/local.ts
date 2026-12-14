@@ -79,6 +79,10 @@ async function runWorker($: EngineInterface, task: string, cwd: string, argv: st
   await $.fs.write(out, JSON.stringify({ task, sessionId, code, result }, null, 2))
 }
 
+// advisor: the worker consults Opus at hard points instead of running on Opus throughout.
+// Only when the coordinator's advisor check passed: an unknown --advisor flag would stop the worker from starting.
+const modelArgs = (model: string, advisor: boolean) => ['--model', model, ...(advisor && model !== 'opus' ? ['--advisor', 'opus'] : [])]
+
 async function startWorker($: EngineInterface, a: Args, permissionMode: string) {
   const task = str(a.task_id), prompt = str(a.prompt), model = str(a.model) || 'sonnet'
   if (!task || !prompt) return 'task_id and prompt are required.'
@@ -97,8 +101,10 @@ async function startWorker($: EngineInterface, a: Args, permissionMode: string) 
   const dir = `${root}/.coordination/workers/${id}`
   const rules = `${dir}/rules.txt`
   await $.fs.write(rules, WORKER_RULES)
+  const args = modelArgs(model, a.advisor === true)
+  await $.fs.write(`${dir}/model.json`, JSON.stringify(args))
   const sessionId = crypto.randomUUID()
-  const argv = ['-p', '--output-format', 'json', '--model', model, '--session-id', sessionId, '--permission-mode', permissionMode, '--append-system-prompt-file', rules]
+  const argv = ['-p', '--output-format', 'json', ...args, '--session-id', sessionId, '--permission-mode', permissionMode, '--append-system-prompt-file', rules]
   void runWorker($, task, tree, argv, prompt, `${dir}/result-${await $.clock.now()}.json`).catch(err => $.ui.log(`session-kit: worker ${task} result not saved: ${String(err)}`))
   await $.store.set(coordKey(root), await $.session.id())
   return `Started worker ${task} (session ${sessionId}, model ${model}) on branch ${branch} in ${tree}. Record the session id in the state file. Its final reply arrives as a [session-kit watcher] turn; end your turn until then.`
@@ -112,7 +118,9 @@ async function messageWorker($: EngineInterface, a: Args, permissionMode: string
   const tree = `${root}/.coordination/worktrees/${id}`
   if (!(await $.fs.exists(tree))) return `No worktree for ${task}: start it with start_worker.`
   const dir = `${root}/.coordination/workers/${id}`
-  const argv = ['-p', '--output-format', 'json', '--resume', sessionId, '--permission-mode', permissionMode, '--append-system-prompt-file', `${dir}/rules.txt`]
+  // Resume on the same model and advisor the worker started with.
+  const args: string[] = (await $.fs.exists(`${dir}/model.json`)) ? JSON.parse(await $.fs.read(`${dir}/model.json`)) : []
+  const argv = ['-p', '--output-format', 'json', '--resume', sessionId, ...args, '--permission-mode', permissionMode, '--append-system-prompt-file', `${dir}/rules.txt`]
   void runWorker($, task, tree, argv, message, `${dir}/result-${await $.clock.now()}.json`).catch(err => $.ui.log(`session-kit: worker ${task} result not saved: ${String(err)}`))
   await $.store.set(coordKey(root), await $.session.id())
   return `Sent to worker ${task} (session ${sessionId}); it is working again. Its reply arrives as a [session-kit watcher] turn.`
@@ -154,6 +162,7 @@ export async function localStart($: EngineInterface) {
         task_id: { type: 'string', description: 'Task id from the plan, e.g. t1' },
         prompt: { type: 'string', description: 'The task brief: what done looks like, files or areas, how to verify' },
         model: { type: 'string', enum: ['haiku', 'sonnet', 'opus'] },
+        advisor: { type: 'boolean', description: 'Give the worker Opus as its advisor. Only when the advisor check said ADVISOR_ON.' },
         branch: { type: 'string', description: 'Branch for the work, e.g. coord/<goal>/t1-login' },
         base: { type: 'string', description: 'Branch or commit to start from (default: current HEAD), e.g. a dependency task branch' },
       },

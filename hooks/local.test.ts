@@ -81,6 +81,21 @@ test('message_worker resumes the worker session with the message', async ($, on)
   expect(did.find(d => d.startsWith('spawn'))).toContain('<<< Use bcrypt')
 })
 
+test('advisor: true gives the worker Opus as advisor, also when resumed', async ($, on) => {
+  const { did, files } = world(on, JSON.stringify({ result: 'DONE t1', session_id: 'w-1' }))
+  await $.tool.run({ tool: 'mcp__session-kit__start_worker', task_id: 't1', prompt: 'x', model: 'sonnet', advisor: true, branch: 'coord/ship/t1' } as never)
+  expect(did.find(d => d.startsWith('spawn'))).toContain('--model sonnet --advisor opus --session-id')
+  files['/repo/.coordination/worktrees/t1/.git'] = 'gitdir' // the mocked git made no worktree
+  await $.tool.run({ tool: 'mcp__session-kit__message_worker', task_id: 't1', session_id: 'w-1', message: 'again' } as never)
+  expect(did.filter(d => d.startsWith('spawn'))[1]).toContain('--resume w-1 --model sonnet --advisor opus')
+})
+
+test('without advisor: true no --advisor flag is passed', async ($, on) => {
+  const { did } = world(on, JSON.stringify({ result: 'DONE t1', session_id: 'w-1' }))
+  await $.tool.run({ tool: 'mcp__session-kit__start_worker', task_id: 't1', prompt: 'x', model: 'sonnet', branch: 'coord/ship/t1' } as never)
+  expect(did.find(d => d.startsWith('spawn'))).not.toContain('--advisor')
+})
+
 test('outside a git repository the coordinator is told to ask about git init', async ($, on) => {
   const { did } = world(on, '', false)
   const r = await $.tool.run({ tool: 'mcp__session-kit__start_worker', task_id: 't1', prompt: 'x', model: 'haiku' } as never)
