@@ -151,7 +151,8 @@ async function handoff($: EngineInterface, why: string) {
     await $.fs.write(file, `<!-- part ${me.part} of ${me.chain} · ${why} · transcript: ${transcriptPath || 'none'} -->\n${text}\n`)
     chains.sessions[sid] = { ...me, file }
     chains.chains[me.chain] = [...earlier, file]
-    await $.fs.write(index, JSON.stringify(chains, null, 2))
+    // Saved only once the next part has started: a failed start leaves this session free to try again.
+    const save = () => $.fs.write(index, JSON.stringify(chains, null, 2))
 
     const part = me.part + 1
     const head = `${marker(me.chain, part, sid)}\n${intro(file, transcriptPath, earlier)}`
@@ -167,6 +168,7 @@ async function handoff($: EngineInterface, why: string) {
         ...src,
       })
       if (r.isError) throw new Error(r.content.map(c => ('text' in c ? c.text : '')).join(' '))
+      await save()
       $.ui.toast(`Handed off: part ${part} started in a new session`, { timeoutMs: 15_000 })
       $.ui.log(`session-kit: handoff saved to ${file}. Part ${part} is running in a new session; this chat stays as it is.`)
       return
@@ -182,6 +184,7 @@ async function handoff($: EngineInterface, why: string) {
         initiation: why.startsWith('manual') ? 'user_asked' : 'own_initiative',
       })
       if (r.isError) throw new Error(r.content.map(c => ('text' in c ? c.text : '')).join(' '))
+      await save()
       $.ui.toast(`Handoff ready: click the card to continue in a new session (part ${part})`, { timeoutMs: 15_000 })
       $.ui.log(`session-kit: handoff saved to ${file}. Start part ${part} from the new-session card; this chat stays as it is.`)
       return
@@ -193,11 +196,12 @@ async function handoff($: EngineInterface, why: string) {
     chains.sessions[next] = { chain: me.chain, part }
     const key = coordKey(await repoRoot($))
     if ((await $.store.get(key)) === sid) await $.store.set(key, next)
-    await $.fs.write(index, JSON.stringify(chains, null, 2))
+    await save()
     await $.prompt.submit({ text: head + text })
     $.ui.toast(`Handed off: ${me.chain} part ${part}`)
   } catch (err) {
-    $.ui.log(`session-kit: handoff failed: ${String(err)}. Any saved handoff is in the project's handoffs folder.`)
+    $.ui.log(`session-kit: handoff failed: ${String(err)}. Any saved handoff is in the project's handoffs folder. It will try again at the next turn end.`)
+    $.ui.toast(`session-kit: handoff failed, will retry: ${String(err).slice(0, 120)}`, { timeoutMs: 15_000 })
   } finally {
     busy = false
     $.ui.status(undefined)

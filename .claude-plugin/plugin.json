@@ -1,6 +1,6 @@
 {
   "name": "session-kit",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Personal session toolkit. Hands long chats off to a fresh session with a detailed handoff.md.",
   "author": {
     "name": "BigWaggish"

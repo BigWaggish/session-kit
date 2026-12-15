@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 type Fork = { isAnswered: true; text: string } | { isAnswered: false; reason: string }
-type World = { desktop?: boolean; cloud?: { dirty: boolean };  tokens: number; fork?: Fork; verdict?: string; agents?: string[]; files?: Record<string, string> }
+type World = { desktop?: boolean; cloud?: { dirty: boolean };  tokens: number; fork?: Fork; verdict?: string; agents?: string[]; startFails?: boolean; files?: Record<string, string> }
 
 const DIR = '/home/u/.claude/projects/p/handoffs'
 
@@ -34,7 +34,7 @@ function world(on: On, w: World) {
   on('prompt.submit', (_$, e) => { did.push(`submit ${e.text}`); return { text: e.text } })
   on('turn.complete', () => ({ text: '' }))
   on('tool.list', () => ({ value: [...(w.desktop || w.cloud ? [{ name: 'mcp__ccd_session__start_session' }] : []), ...(w.cloud ? [{ name: 'mcp__claude-code-remote__create_session' }] : [])] as never }))
-  on('mcp.call', (_$, e) => { did.push(`start ${JSON.stringify(e)}`); return { value: { content: [{ type: 'text', text: 'task_1' }], isError: false } as never } })
+  on('mcp.call', (_$, e) => { did.push(`start ${JSON.stringify(e)}`); return { value: { content: [{ type: 'text', text: w.startFails ? 'boom' : 'task_1' }], isError: !!w.startFails } as never } })
   on('ui.toast', () => ({ value: undefined }))
   on('ui.status', () => ({ value: undefined }))
   on('ui.log', (_$, e) => { did.push(`log ${(e as { text: string }).text}`); return { value: undefined } })
@@ -179,4 +179,19 @@ test('cloud, clean checkout: pushes its own branch and starts from it', async ($
   expect(did).toContain('git push origin head1:refs/heads/work')
   const sent = JSON.parse(did.find(d => d.startsWith('start'))!.slice('start '.length)).args
   expect(sent.source_revision).toBe('work')
+})
+
+test('cloud: a failed start leaves the session free to hand off at the next turn end', async ($, on) => {
+  const w: World = { cloud: { dirty: false }, tokens: 425_000, startFails: true }
+  const { did, files, clock } = world(on, w)
+  await $.turn.complete(endTurn)
+  await clock.advance(1)
+  expect(did.some(d => d.startsWith('log session-kit: handoff failed'))).toBe(true)
+  expect(files[`${DIR}/chains.json`]).toBeUndefined()
+  w.startFails = false
+  did.length = 0
+  await $.turn.complete(endTurn)
+  await clock.advance(1)
+  expect(did.some(d => d.startsWith('start'))).toBe(true)
+  expect(JSON.parse(files[`${DIR}/chains.json`]!).sessions['aaaaaa-old'].file).toBeDefined()
 })

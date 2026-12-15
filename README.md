@@ -14,7 +14,7 @@ Long sessions lose quality as context fills. When a session nears 400k tokens, s
    - **Desktop app:** a new-session card appears; one click starts the next part as its own session, which continues the work immediately. The old chat stays untouched in the sidebar.
    - **Terminal:** the conversation is cleared and continues in place immediately. The old chat stays saved; `/resume` reopens it.
 
-If writing the handoff fails, nothing is cleared.
+If writing the handoff or starting the next part fails, nothing is cleared: a notice says so, and it tries again at the next turn end.
 
 - `/session-handoff`: hand off now
 - `/session-handoff status`: context size and settings
