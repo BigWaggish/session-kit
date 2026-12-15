@@ -129,11 +129,11 @@ async function handoff($: EngineInterface, why: string) {
   if (busy) return
   busy = true
   try {
-    $.ui.status('session-kit: writing handoff…')
+    $.ui.status('Handing off…')
     const reply = await $.model.fork({ prompt: HANDOFF_PROMPT })
     // Nothing is cleared unless the handoff exists: a failure leaves the chat as it was.
     if (!reply.isAnswered || !reply.text.trim()) {
-      $.ui.log(`session-kit: handoff not written (${reply.isAnswered ? 'empty reply' : reply.reason}); conversation left as is`)
+      $.ui.log(`Handoff not written: ${reply.isAnswered ? 'empty reply' : reply.reason}`)
       return
     }
     const text = reply.text.trim()
@@ -169,8 +169,8 @@ async function handoff($: EngineInterface, why: string) {
       })
       if (r.isError) throw new Error(r.content.map(c => ('text' in c ? c.text : '')).join(' '))
       await save()
-      $.ui.toast(`Handed off: part ${part} started in a new session`, { timeoutMs: 15_000 })
-      $.ui.log(`session-kit: handoff saved to ${file}. Part ${part} is running in a new session; this chat stays as it is.`)
+      $.ui.toast(`Handed off to part ${part}`)
+      $.ui.log(`Handoff saved: ${file}`)
       return
     }
     if (tools.some(t => t.name === DESKTOP_START)) {
@@ -185,8 +185,8 @@ async function handoff($: EngineInterface, why: string) {
       })
       if (r.isError) throw new Error(r.content.map(c => ('text' in c ? c.text : '')).join(' '))
       await save()
-      $.ui.toast(`Handoff ready: click the card to continue in a new session (part ${part})`, { timeoutMs: 15_000 })
-      $.ui.log(`session-kit: handoff saved to ${file}. Start part ${part} from the new-session card; this chat stays as it is.`)
+      $.ui.toast(`Handoff ready: click the card`, { timeoutMs: 15_000 })
+      $.ui.log(`Handoff saved: ${file}`)
       return
     }
     // Terminal: no new window to open, so continue here. The old chat stays saved and /resume reopens it.
@@ -198,10 +198,10 @@ async function handoff($: EngineInterface, why: string) {
     if ((await $.store.get(key)) === sid) await $.store.set(key, next)
     await save()
     await $.prompt.submit({ text: head + text })
-    $.ui.toast(`Handed off: ${me.chain} part ${part}`)
+    $.ui.toast(`Handed off to part ${part}`)
   } catch (err) {
-    $.ui.log(`session-kit: handoff failed: ${String(err)}. Any saved handoff is in the project's handoffs folder. It will try again at the next turn end.`)
-    $.ui.toast(`session-kit: handoff failed, will retry: ${String(err).slice(0, 120)}`, { timeoutMs: 15_000 })
+    $.ui.log(`Handoff failed, will retry: ${String(err)}`)
+    $.ui.toast('Handoff failed, will retry')
   } finally {
     busy = false
     $.ui.status(undefined)
@@ -229,11 +229,11 @@ export const register: Register = (on, options) => {
 
   on('command.run', { command: 'session-handoff' }, async ($, e) => {
     const { context } = await $.session.usage()
-    const status = `context ${context.tokens ?? '?'} · hands off between ${early} and ${late} · auto ${auto ? 'on' : 'off'}`
+    const status = `session-kit running · ${Math.round((context.tokens ?? 0) / 1000)}k${auto ? '' : ' · auto off'}`
     if (e.args.trim() === 'status') return { text: status }
     // Run after this command returns: /clear can't run inside the command that asked for it.
     $.clock.after(0, () => void handoff($, 'manual /session-handoff'))
-    return { text: `${status}\nWriting handoff…` }
+    return { text: 'Context handoff initiated' }
   })
 
   on('prompt.submit', async ($, e, next) => {

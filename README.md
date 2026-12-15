@@ -17,7 +17,7 @@ Long sessions lose quality as context fills. When a session nears 400k tokens, s
 If writing the handoff or starting the next part fails, nothing is cleared: a notice says so, and it tries again at the next turn end.
 
 - `/session-handoff`: hand off now
-- `/session-handoff status`: context size and settings
+- `/session-handoff status`: shows it is running and the context size
 - Settings (in `/config`): `handoff_threshold` (default 400000), `auto_handoff` (default on)
 
 ## Coordinator (early)

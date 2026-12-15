@@ -186,7 +186,7 @@ test('cloud: a failed start leaves the session free to hand off at the next turn
   const { did, files, clock } = world(on, w)
   await $.turn.complete(endTurn)
   await clock.advance(1)
-  expect(did.some(d => d.startsWith('log session-kit: handoff failed'))).toBe(true)
+  expect(did.some(d => d.startsWith('log Handoff failed'))).toBe(true)
   expect(files[`${DIR}/chains.json`]).toBeUndefined()
   w.startFails = false
   did.length = 0
